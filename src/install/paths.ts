@@ -73,6 +73,49 @@ export function findPaths(p: string, roots: Record<string, string>): string[] {
   return fs.readdirSync(parent).filter((n) => re.test(n)).map((n) => path.join(parent, n));
 }
 
+/**
+ * Every file at a settings-file path. Folders after the first may use wildcards, which suits
+ * per-account folders whose names differ from one computer to the next, such as Steam account
+ * numbers: "{appdata}/MyGame/steam/" followed by "*" and then "/settings.save". The file name and the
+ * first folder must be spelled out, so a pattern can only ever reach one game's own files.
+ * Returns [] when the token is unknown here.
+ */
+export function findSettingsFiles(p: string, roots: Record<string, string>): string[] {
+  const problem = unsafeSettingsPath(p);
+  if (problem) throw new Error(`The settings file path "${p}" cannot be used: ${problem}.`);
+  const m = /^\{(\w+)\}\/(.*)$/.exec(p);
+  if (!m || !roots[m[1]]) return [];
+  const segments = m[2].split('/').filter(Boolean);
+  let found = [expandInstallPath(`{${m[1]}}/${segments[0]}`, roots)];
+  for (const segment of segments.slice(1)) {
+    const next: string[] = [];
+    for (const dir of found) {
+      if (!/[*?]/.test(segment)) {
+        next.push(path.join(dir, segment));
+        continue;
+      }
+      if (!fs.existsSync(dir) || !fs.statSync(dir).isDirectory()) continue;
+      const re = globToRegExp(segment);
+      for (const name of fs.readdirSync(dir)) {
+        if (re.test(name) && fs.statSync(path.join(dir, name)).isDirectory()) next.push(path.join(dir, name));
+      }
+    }
+    found = next;
+  }
+  return found.filter((f) => fs.existsSync(f) && fs.statSync(f).isFile()).sort();
+}
+
+/** Why a settings-file path is unsafe to use, or null if it is fine. catalog/checks.js has the same rule for CI and the Submit page. */
+export function unsafeSettingsPath(p: string): string | null {
+  const m = /^\{\w+\}\/(.*)$/.exec(p);
+  const segments = (m?.[1] ?? '').split('/').filter(Boolean);
+  if (segments.length === 0) return 'it names a whole folder, not a file';
+  if (segments.some((s) => s === '..' || s === '.')) return 'it contains ".." or "."';
+  if (/[*?]/.test(segments[segments.length - 1])) return 'the file name cannot use wildcards';
+  if (/[*?]/.test(segments[0])) return 'the first folder cannot use wildcards';
+  return null;
+}
+
 /** Simple glob: * matches any run of characters, ? matches one. Everything else is literal. */
 export function globToRegExp(glob: string): RegExp {
   const escaped = glob.replace(/[.+^${}()|[\]\\]/g, '\\$&').replace(/\*/g, '.*').replace(/\?/g, '.');

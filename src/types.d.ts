@@ -58,6 +58,7 @@ type ModStep = { when?: StepWhen } & (
   | { type: 'copy'; from: { url: string }; to: string; backup?: boolean; ifExists?: 'overwrite' | 'skip' | 'ask' }
   | { type: 'open'; url: string }
   | { type: 'note'; text: string }
+  | { type: 'json'; file: string; set: Record<string, unknown>; missing?: string }
   | { type: 'delete'; path: string }
 );
 

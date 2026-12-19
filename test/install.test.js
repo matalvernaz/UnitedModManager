@@ -702,3 +702,107 @@ test('update status: by tag, by installer digest, and unknown when nothing can b
   assert.equal(computeStatus({ tag: 'v1' }, byTag, null).status, 'unknown');
   assert.equal(computeStatus({}, baseManifest({ updates: { strategy: 'external' } }), rel('v1', [])).status, 'unknown');
 });
+
+// ---------- json: changing a setting in a game's settings file ----------
+
+/** A settings file in a fake AppData, the way Slay the Spire 2 keeps one per Steam account. */
+function settingsFile(w, account, text) {
+  const file = path.join(w.deps.env.appData, 'Game2', 'steam', account, 'settings.save');
+  fs.mkdirSync(path.dirname(file), { recursive: true });
+  fs.writeFileSync(file, text);
+  return file;
+}
+const switchOn = (extra = {}) => ({ type: 'json', file: '{appdata}/Game2/steam/*/settings.save', set: { 'mod_settings.mods_enabled': true }, ...extra });
+
+test('json: switches a setting on in every account folder, keeps each file\'s layout, and saves a copy first', async () => {
+  const w = world();
+  const plain = '{\n  "a": 1,\n  "mod_settings": null,\n  "z": "x"\n}';
+  const fancy = '\uFEFF{\r\n\t"volume": 0.5,\r\n\t"mod_settings": {\r\n\t\t"other": [1, 2]\r\n\t}\r\n}\r\n';
+  const one = settingsFile(w, '111', plain);
+  const two = settingsFile(w, '222', fancy);
+  w.manifests['mod-a'] = baseManifest({ methods: [{ id: 'm', label: 'M', steps: [switchOn()] }] });
+
+  const plan = await buildInstallPlan(w.input('mod-a', 'm'), w.deps, []);
+  assert.match(plan.steps[0].text, /^Set mod_settings\.mods_enabled to true in /);
+  assert.ok(plan.steps[0].text.includes(one) && plan.steps[0].text.includes(two), plan.steps[0].text);
+
+  const res = await executeInstall(plan, new Set(), w.deps, () => {});
+  assert.equal(res.ok, true, res.message);
+  assert.equal(fs.readFileSync(one, 'utf8'), '{\n  "a": 1,\n  "mod_settings": {\n    "mods_enabled": true\n  },\n  "z": "x"\n}', 'null became a group; order, indent and no final newline kept');
+  assert.equal(
+    fs.readFileSync(two, 'utf8'),
+    '\uFEFF{\r\n\t"volume": 0.5,\r\n\t"mod_settings": {\r\n\t\t"other": [\r\n\t\t\t1,\r\n\t\t\t2\r\n\t\t],\r\n\t\t"mods_enabled": true\r\n\t}\r\n}\r\n',
+    'byte order mark, tabs, CRLF and the final newline kept; the setting joins the existing group',
+  );
+  const backups = fs.readdirSync(w.deps.backupsDir).map((d) => fs.readFileSync(path.join(w.deps.backupsDir, d, 'settings.save'), 'utf8'));
+  assert.deepEqual(backups.sort(), [plain, fancy].sort(), 'both originals were saved');
+  assert.equal(res.notes.filter((n) => /settings\.save was changed/.test(n)).length, 2);
+  assert.equal(fs.readdirSync(path.dirname(one)).length, 1, 'no temporary file left beside it');
+});
+
+test('json: a missing settings file stops the install before anything is downloaded, with the manifest\'s advice', async () => {
+  const w = world();
+  const zip = zipOf({ 'mods/Mod.dll': 'dll' });
+  let fetched = 0;
+  const realFetch = w.deps.fetch;
+  w.deps.fetch = async (u) => (fetched++, realFetch(u));
+  w.web.set('https://dl.test/Mod.zip', zip);
+  w.addRelease('mod-a', 'v1.0.0', [asset('Mod.zip', zip, { digest: `sha256:${sha(zip)}` })]);
+  w.manifests['mod-a'] = baseManifest({
+    methods: [{ id: 'zip', label: 'Zip', steps: [{ type: 'download', asset: 'Mod.zip', githubDigest: true }, { type: 'extract', to: '{game}', merge: true }, switchOn({ missing: 'Start the game once, close it, then install again.' })] }],
+  });
+  await assert.rejects(buildInstallPlan(w.input('mod-a', 'zip'), w.deps, []), /^Error: Start the game once, close it, then install again\.$/);
+  delete w.manifests['mod-a'].methods[0].steps[2].missing;
+  await assert.rejects(buildInstallPlan(w.input('mod-a', 'zip'), w.deps, []), /needs to change .*settings\.save, but that file was not found/);
+  assert.equal(fetched, 0);
+  assert.equal(fs.existsSync(path.join(w.game, 'mods', 'Mod.dll')), false, 'nothing was unpacked');
+
+  // Once the game has made its file, the same install goes through, mod files and setting together.
+  const file = settingsFile(w, '111', '{"mod_settings":null}');
+  const plan = await buildInstallPlan(w.input('mod-a', 'zip'), w.deps, []);
+  const res = await executeInstall(plan, new Set(), w.deps, () => {});
+  assert.equal(res.ok, true, res.message);
+  assert.equal(fs.readFileSync(path.join(w.game, 'mods', 'Mod.dll'), 'utf8'), 'dll');
+  assert.equal(fs.readFileSync(file, 'utf8'), '{"mod_settings":{"mods_enabled":true}}', 'a one-line file stays on one line');
+  assert.equal(res.records.length, 1);
+});
+
+test('json: a setting that is already there is left alone, without a backup', async () => {
+  const w = world();
+  const text = '{\n  "mod_settings": {\n    "mods_enabled": true\n  }\n}\n';
+  const file = settingsFile(w, '111', text);
+  w.manifests['mod-a'] = baseManifest({ methods: [{ id: 'm', label: 'M', steps: [switchOn()] }] });
+  const plan = await buildInstallPlan(w.input('mod-a', 'm'), w.deps, []);
+  assert.equal(plan.steps[0].text, `Leave ${file} as it is: mod_settings.mods_enabled is already true`);
+  const res = await executeInstall(plan, new Set(), w.deps, () => {});
+  assert.equal(res.ok, true, res.message);
+  assert.equal(fs.readFileSync(file, 'utf8'), text);
+  assert.equal(fs.existsSync(w.deps.backupsDir), false);
+});
+
+test('json: files it cannot rewrite exactly, and unsafe paths or names, are refused before anything changes', async () => {
+  const w = world();
+  const plan = (step) => {
+    w.manifests['mod-a'] = baseManifest({ methods: [{ id: 'm', label: 'M', steps: [step] }] });
+    return buildInstallPlan(w.input('mod-a', 'm'), w.deps, []);
+  };
+  const cases = [
+    ['{"steam_id": 76561198390472806, "mod_settings": null}', /numbers too large/],
+    ['{"mod_settings": "off"}', /not a group of settings/],
+    ['["a list, not settings"]', /does not hold settings/],
+    ['{"mod_settings": null,}', /could not be read as JSON/],
+  ];
+  for (const [text, why] of cases) {
+    const file = settingsFile(w, '111', text);
+    await assert.rejects(plan(switchOn()), why, text);
+    assert.equal(fs.readFileSync(file, 'utf8'), text, 'left exactly as it was');
+  }
+  settingsFile(w, '111', '{}');
+  await assert.rejects(plan(switchOn({ file: '{appdata}/*/steam/111/settings.save' })), /first folder cannot use wildcards/);
+  await assert.rejects(plan(switchOn({ file: '{appdata}/Game2/steam/111/*.save' })), /file name cannot use wildcards/);
+  await assert.rejects(plan(switchOn({ file: '{appdata}/Game2/../Game2/steam/111/settings.save' })), /contains "\.\."/);
+  await assert.rejects(plan(switchOn({ set: { '__proto__.polluted': true } })), /not a setting name/);
+  await assert.rejects(plan(switchOn({ set: { 'constructor.prototype.polluted': true } })), /not a setting name/);
+  assert.equal({}.polluted, undefined, 'nothing reached JavaScript\'s own objects');
+  assert.equal(fs.existsSync(w.deps.backupsDir), false);
+});

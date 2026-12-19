@@ -279,6 +279,30 @@
             "when": { "$ref": "#/definitions/when" },
             "text": { "type": "string", "minLength": 1 }
           }
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["type", "file", "set"],
+          "properties": {
+            "type": { "const": "json" },
+            "when": { "$ref": "#/definitions/when" },
+            "file": {
+              "$ref": "#/definitions/path",
+              "description": "A JSON settings file to change, such as the setting that switches mods on. Folders after the first may use * and ?, for folders named after an account; every file that matches is changed. The first folder and the file name must be spelled out."
+            },
+            "set": {
+              "type": "object",
+              "minProperties": 1,
+              "propertyNames": { "pattern": "^[A-Za-z0-9_$-]+(\\.[A-Za-z0-9_$-]+)*$" },
+              "description": "The settings to change. Each key is a dotted path such as mod_settings.mods_enabled, and its value is what to put there. Groups missing on the way are added, and a null on the way becomes an empty group. The file keeps its layout, and a copy is saved first."
+            },
+            "missing": {
+              "type": "string",
+              "minLength": 1,
+              "description": "What to tell the person when the file is not there yet, for example that the game must be started once first. The install stops before anything is downloaded."
+            }
+          }
         }
       ]
     }

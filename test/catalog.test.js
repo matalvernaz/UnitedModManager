@@ -182,3 +182,27 @@ test('it refuses to fetch the list over an insecure address', async () => {
   assert.equal(r.changed, false);
   assert.match(cat.catalogInfo().error, /not secure/);
 });
+
+test('a json step is accepted in its documented shape, and the catalog rules refuse unsafe ones', () => {
+  const { checkMod } = require('../catalog/checks.js');
+  const withStep = (step) => {
+    const b = builtIn();
+    const m = b.mods.find((x) => x.methods.some((y) => y.steps.some((s) => s.type === 'extract')));
+    m.methods[0].steps.push(step);
+    return { b, m };
+  };
+  const good = { type: 'json', file: '{appdata}/SlayTheSpire2/steam/*/settings.save', set: { 'mod_settings.mods_enabled': true }, missing: 'Start the game once.' };
+  assert.doesNotThrow(() => cat.validateBundle(withStep(good).b));
+  for (const bad of [{ ...good, set: {} }, { ...good, set: { 'a..b': 1 } }, { ...good, file: 'C:/x.json' }, { ...good, extra: 1 }, { type: 'json', file: good.file }]) {
+    assert.throws(() => cat.validateBundle(withStep(bad).b), /invalid/, JSON.stringify(bad));
+  }
+  const problems = (step) => {
+    const { b, m } = withStep(step);
+    return checkMod(m, { byId: new Map(b.mods.map((x) => [x.id, x])) });
+  };
+  assert.deepEqual(problems(good), []);
+  assert.match(problems({ ...good, file: '{appdata}/*/settings.save' }).join(), /first folder cannot use wildcards/);
+  assert.match(problems({ ...good, file: '{appdata}/Game/*.save' }).join(), /file name cannot use wildcards/);
+  assert.throws(() => cat.validateBundle(withStep({ ...good, file: '{temp}/x/settings.json' }).b), /invalid/, '{temp} is deleted after the install, so it is not a place for settings');
+  assert.match(problems({ ...good, set: { '__proto__.x': 1 } }).join(), /cannot be changed safely/);
+});

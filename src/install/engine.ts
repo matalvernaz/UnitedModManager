@@ -4,7 +4,7 @@ import * as os from 'os';
 import * as path from 'path';
 import type { DetectEnv } from '../detect';
 import { downloadFile } from './download';
-import { expandInstallPath, findPaths, globToRegExp, isInside, safeName, tokenRoots } from './paths';
+import { expandInstallPath, findPaths, findSettingsFiles, globToRegExp, isInside, safeName, tokenRoots } from './paths';
 import { detectPresence } from './presence';
 import { extractZip } from './zip';
 
@@ -36,6 +36,8 @@ export interface PlannedStep {
   asset?: ReleaseAsset;
   hashAsset?: ReleaseAsset;
   target?: string;
+  /** For json steps: the settings files found when the plan was made. */
+  files?: string[];
   confirmId?: string;
 }
 
@@ -201,6 +203,71 @@ function makeRoom(base: string, rel: string, backupDir: () => string): number {
   if (!fs.existsSync(dest)) return 0;
   moveInto(dest, backupDir(), rel);
   return 1;
+}
+
+// ---------- changing settings in a JSON file ----------
+
+/** Keys that would reach into JavaScript's own object machinery instead of the file's settings. */
+const FORBIDDEN_KEYS = new Set(['__proto__', 'prototype', 'constructor']);
+
+const isPlainObject = (v: unknown): v is Record<string, unknown> => typeof v === 'object' && v !== null && !Array.isArray(v);
+
+/** True when every number in the value survives being read and written again unchanged. Very large
+ *  whole numbers (some games store 64-bit ids) would lose digits, so such files are left alone. */
+function numbersSurvive(v: unknown): boolean {
+  if (typeof v === 'number') return Number.isFinite(v) && (!Number.isInteger(v) || Number.isSafeInteger(v));
+  if (Array.isArray(v)) return v.every(numbersSurvive);
+  if (isPlainObject(v)) return Object.values(v).every(numbersSurvive);
+  return true;
+}
+
+/** For example: mod_settings.mods_enabled to true, language to "en" (or "is already" instead of "to"). */
+const describeSettings = (set: Record<string, unknown>, joiner = 'to'): string =>
+  Object.entries(set).map(([k, v]) => `${k} ${joiner} ${JSON.stringify(v)}`).join(', ');
+
+/**
+ * Reads a JSON settings file and returns its text with the given settings changed. Keys are dotted
+ * paths ("mod_settings.mods_enabled"); groups missing on the way are added, and a null on the way
+ * becomes an empty group. The rewrite keeps the file's own layout (indentation, line endings, a byte
+ * order mark, a final newline, the order of keys), so only the changed settings differ.
+ * Throws a plain-language error, without touching the file, when it cannot be changed safely.
+ */
+export function editJsonSettings(file: string, set: Record<string, unknown>): { text: string; changed: boolean } {
+  const name = path.basename(file);
+  const raw = fs.readFileSync(file, 'utf8');
+  const bom = raw.charCodeAt(0) === 0xfeff;
+  const text = bom ? raw.slice(1) : raw;
+  let data: unknown;
+  try {
+    data = JSON.parse(text);
+  } catch {
+    throw new Error(`${name} could not be read as JSON, so it was left alone.`);
+  }
+  if (!isPlainObject(data)) throw new Error(`${name} does not hold settings in a form the manager understands, so it was left alone.`);
+  if (!numbersSurvive(data)) throw new Error(`${name} has numbers too large to keep exactly, so it was left alone.`);
+
+  const before = JSON.stringify(data);
+  for (const [dotted, value] of Object.entries(set)) {
+    const keys = dotted.split('.');
+    if (keys.some((k) => k === '' || FORBIDDEN_KEYS.has(k))) throw new Error(`"${dotted}" is not a setting name the manager can change.`);
+    let node = data;
+    for (const key of keys.slice(0, -1)) {
+      const child = Object.prototype.hasOwnProperty.call(node, key) ? node[key] : undefined;
+      if (child === undefined || child === null) node[key] = {};
+      else if (!isPlainObject(child)) throw new Error(`${dotted} cannot be set in ${name}, because ${key} there is not a group of settings. The file was left alone.`);
+      node = node[key] as Record<string, unknown>;
+    }
+    node[keys[keys.length - 1]] = JSON.parse(JSON.stringify(value));
+  }
+  const changed = JSON.stringify(data) !== before;
+
+  // Write it the way it was written: same indentation (or none), line endings and final newline.
+  const indent = text.includes('\n') ? (/\n([ \t]+)\S/.exec(text)?.[1] ?? 2) : undefined;
+  let out = JSON.stringify(data, null, indent);
+  const eol = text.includes('\r\n') ? '\r\n' : '\n';
+  if (eol === '\r\n') out = out.replace(/\n/g, '\r\n');
+  if (/\n$/.test(text)) out += eol;
+  return { text: (bom ? '\uFEFF' : '') + out, changed };
 }
 
 // ---------- planning ----------
@@ -401,6 +468,23 @@ export async function buildInstallPlan(input: PlanInput, deps: EngineDeps, recor
           plan.notes.push(step.text);
           planned.text = `Note: ${step.text}`;
           break;
+        case 'json': {
+          // Settings files usually appear only once the game has run, so a missing one stops the
+          // install here, before anything is downloaded, with the manifest's own advice.
+          const files = findSettingsFiles(step.file, roots);
+          if (files.length === 0) {
+            const at = step.file.replace(/^\{(\w+)\}/, (_, t: string) => roots[t] ?? `{${t}}`).split('/').join(path.sep);
+            throw new Error(step.missing ?? `${manifest.name} needs to change ${at}, but that file was not found.`);
+          }
+          // Read each one now, so a file that cannot be changed safely stops the install before it starts.
+          const toChange = files.filter((f) => editJsonSettings(f, step.set).changed);
+          planned.files = files;
+          planned.text =
+            toChange.length > 0
+              ? `Set ${describeSettings(step.set)} in ${toChange.join(' and ')}. A copy of the file is saved first`
+              : `Leave ${files.join(' and ')} as ${files.length === 1 ? 'it is' : 'they are'}: ${describeSettings(step.set, 'is already')}`;
+          break;
+        }
         case 'delete':
           throw new Error(`${manifest.name}: "delete" steps are only allowed in the uninstall list.`);
       }
@@ -711,6 +795,29 @@ export async function executeInstall(
         case 'note':
           notes.push(step.text);
           break;
+        case 'json': {
+          const files = ps.files ?? [];
+          for (const [i, file] of files.entries()) {
+            if (!fs.existsSync(file)) throw new Error(`${file} was there when you reviewed the plan but is gone now, so it was not changed.`);
+            const edit = editJsonSettings(file, step.set);
+            if (!edit.changed) continue;
+            // Files from different account folders share a name, so each backup folder names its own.
+            const label = files.length > 1 ? `${ps.modId}-${i + 1}-${path.basename(path.dirname(file))}-${path.basename(file)}` : `${ps.modId}-${path.basename(file)}`;
+            const saved = copyToBackup(file, label, deps);
+            // Write beside it, then swap it in, so the game never finds a half-written file.
+            const temp = `${file}.umm-new`;
+            try {
+              fs.writeFileSync(temp, edit.text, 'utf8');
+              fs.renameSync(temp, file);
+            } catch (e) {
+              fs.rmSync(temp, { force: true });
+              const why = e instanceof Error ? e.message : String(e);
+              throw new Error(`${file} could not be changed (${why}). If the game is running, close it and try again.`);
+            }
+            notes.push(`${path.basename(file)} was changed. The previous copy was saved to ${saved}.`);
+          }
+          break;
+        }
         case 'delete':
           throw new Error('Delete steps are not part of an install.');
       }

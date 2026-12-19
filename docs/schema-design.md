@@ -262,10 +262,46 @@ the game's own folders. (Issue #1.)
   folder also holds files that were there before.
 - It has no effect when unpacking into `{temp}`, which is always a fresh folder.
 
+## Changing a setting in a JSON file: `json`
+
+Some games load mods only when a setting is switched on. Slay the Spire 2 keeps it in
+`%APPDATA%\SlayTheSpire2\steam\<account>\settings.save`, a JSON file, as `"mod_settings": {"mods_enabled": true}`.
+Without a way to change it, the choices were handing the job to the mod's own installer (a second program
+with its own window), or telling the player to edit the file in Notepad. Replacing the whole file, as the
+RimWorld entry does with `ModsConfig.xml`, would throw away every other setting in it.
+
+A `json` step changes just the settings it names:
+
+```json
+{
+  "type": "json",
+  "file": "{appdata}/SlayTheSpire2/steam/*/settings.save",
+  "set": { "mod_settings.mods_enabled": true },
+  "missing": "Slay the Spire 2 has not made its settings file yet. Start the game once, close it, then install again."
+}
+```
+
+- Keys in `set` are dotted paths. Groups missing on the way are added, and a `null` on the way becomes an
+  empty group, which is what Slay the Spire 2 needs (`"mod_settings": null` before mods are ever switched on).
+- Folders after the first may use wildcards, for folders named after an account. Every file that matches
+  is changed. The first folder and the file name must be spelled out, so a step can only reach one game's
+  own files.
+- The file is read when the plan is made. If no file matches, the install stops right there with the
+  `missing` text, before anything is downloaded. Files the manager cannot rewrite exactly (not JSON, not an
+  object at the top, or numbers too large to keep every digit) also stop it there, untouched.
+- The rewrite keeps the file's layout: indentation, line endings, byte order mark, final newline and the
+  order of keys. Only the named settings change. (Everything is written in the file's indentation style,
+  so a list written on one line would be spread over several. Slay the Spire 2 writes its file that way
+  already, so for it the only difference is the setting.) A copy goes to the backup area first, and the new text is
+  written beside the file and then swapped in.
+- A setting that already has the value is left alone, and the plan says so.
+- Removing the mod does not change the setting back, since other mods may need it.
+
 ## Still open
 
 1. **ModsConfig.xml merging.** For now it is replace-with-backup-and-confirm.
-   A smarter merge would need game-specific code, which we are avoiding.
+   A smarter merge would need game-specific code, which we are avoiding. (JSON settings files can now
+   be changed setting by setting with a `json` step; XML still cannot.)
 2. **Platforms.** `platforms` is required. A mod whose platform support is unknown
    has to guess; consider an "unverified" marker later.
 3. **RimWorld Access build: resolved.** It follows the rolling `dev` tag, as the

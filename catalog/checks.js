@@ -18,6 +18,24 @@ function unsafePattern(p) {
   return null;
 }
 
+/** Keys that would reach into JavaScript's own object machinery instead of a settings file's contents. */
+const FORBIDDEN_KEYS = new Set(['__proto__', 'prototype', 'constructor']);
+
+/**
+ * Why a settings-file path for a json step is unsafe, or null if it is fine. Folders after the first
+ * may use wildcards (for per-account folders), but the first folder and the file name must be spelled
+ * out, so the step can only reach one game's own files. src/install/paths.ts applies the same rule.
+ */
+function unsafeSettingsPath(p) {
+  const rest = (p.match(/^\{\w+\}\/(.*)$/) || [])[1] || '';
+  const segments = rest.split('/').filter(Boolean);
+  if (segments.length === 0) return 'it names a whole folder, not a file';
+  if (segments.some((s) => s === '..' || s === '.')) return 'it contains ".." or "."';
+  if (/[*?]/.test(segments[segments.length - 1])) return 'the file name cannot use wildcards';
+  if (/[*?]/.test(segments[0])) return 'the first folder cannot use wildcards';
+  return null;
+}
+
 /** A schema error as a short sentence that names the field. */
 function describeAjvError(e) {
   const p = e.instancePath || '(root)';
@@ -103,6 +121,13 @@ function checkMod(m, { byId }) {
     if (s.type === 'copy' && s.to && !s.backup && s.ifExists !== 'skip') {
       fail(`copy to "${s.to}" can overwrite a user file, so it needs "backup": true (or ifExists "skip")`);
     }
+    if (s.type === 'json') {
+      const bad = unsafeSettingsPath(s.file);
+      if (bad) fail(`settings file "${s.file}": ${bad}`);
+      for (const key of Object.keys(s.set || {})) {
+        if (key.split('.').some((k) => FORBIDDEN_KEYS.has(k))) fail(`setting "${key}" uses a name that cannot be changed safely`);
+      }
+    }
   }
 
   // detect / uninstall rules must point at real methods and be safe to act on.
@@ -147,4 +172,4 @@ function checkMod(m, { byId }) {
   return problems;
 }
 
-module.exports = { checkMod, unsafePattern, describeAjvError };
+module.exports = { checkMod, unsafePattern, unsafeSettingsPath, describeAjvError };
