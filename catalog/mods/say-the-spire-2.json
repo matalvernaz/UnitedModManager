@@ -1,0 +1,47 @@
+{
+  "schemaVersion": 1,
+  "id": "say-the-spire-2",
+  "name": "Say the Spire 2",
+  "summary": "Screen reader accessibility for Slay the Spire 2: the whole game is read aloud, with full keyboard and controller control, a review buffer, a map viewer and multiplayer support.",
+  "authors": ["bradjrenshaw"],
+  "homepage": "https://bradjrenshaw.github.io/say-the-spire2/",
+  "game": { "id": "slay-the-spire-2", "name": "Slay the Spire 2" },
+  "platforms": ["windows"],
+  "source": { "type": "github", "repo": "bradjrenshaw/say-the-spire2" },
+  "methods": [
+    {
+      "id": "installer",
+      "label": "The mod's own installer (it also switches mods on in the game, and can update the mod later)",
+      "recommended": true,
+      "steps": [
+        { "type": "note", "text": "Before you install, start Slay the Spire 2 once and close it, so the game makes its settings file. The installer needs that file to switch mods on." },
+        { "type": "download", "asset": "SayTheSpire2Installer.exe", "githubDigest": true },
+        { "type": "note", "text": "In the installer, press Install. It asks two questions: answer Yes to screen reader support, and Yes to turning off Godot's built-in accessibility, which gets in the way of the mod's speech." },
+        { "type": "run", "file": "SayTheSpire2Installer.exe", "interactive": true }
+      ]
+    },
+    {
+      "id": "zip",
+      "label": "Unpack into the game folder (you switch mods on yourself, in the game's settings file)",
+      "steps": [
+        { "type": "download", "asset": "SayTheSpire2.zip", "githubDigest": true },
+        { "type": "extract", "to": "{game}", "merge": true },
+        { "type": "note", "text": "Mods are still switched off in the game. Start Slay the Spire 2 once and close it, so it makes its settings file. Then open settings.save in Notepad. It is in %APPDATA%\\SlayTheSpire2\\steam, inside the folder named with a long number. Find \"mod_settings\": null, change null to {\"mods_enabled\": true}, and save." }
+      ]
+    }
+  ],
+  "afterInstall": [
+    { "type": "note", "text": "Start Slay the Spire 2 the normal way. You should hear Say the Spire and the mod's version. Ctrl+M opens the mod's settings." },
+    { "type": "note", "text": "If you use JAWS, copy the files from the jaws folder in the game folder to your JAWS settings folder. If you play with a controller, turn off Steam Input for Slay the Spire 2 on the Controller tab of its Steam properties." }
+  ],
+  "detect": [
+    { "path": "{game}/mods/SayTheSpire2.dll" }
+  ],
+  "uninstall": [
+    { "type": "delete", "path": "{game}/mods/SayTheSpire2.*" },
+    { "type": "delete", "path": "{game}/SayTheSpire2Docs" },
+    { "type": "delete", "path": "{game}/jaws" },
+    { "type": "note", "text": "This removes Say the Spire 2's own files. The screen reader files it brought (prism.dll, Tolk.dll and the others) stay, because other mods may use them, and so do your settings for the mod." }
+  ],
+  "updates": { "strategy": "release-tag", "selfUpdating": true }
+}
